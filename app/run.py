@@ -23,7 +23,7 @@ yellow_flags,red_flags,reasoning; input order; product and vendor from the input
 RECEIPTS_FAKE=1 swaps research for tests/fixtures/research/<slug>.json (RECEIPTS_FIXTURES overrides the folder).
 Concurrency: --concurrency or CONC (default 8); wall cap: --wall-cap or WALL_CAP (default 1200 s).
 """
-import argparse, concurrent.futures as cf, csv, datetime, io, json, os, statistics, subprocess, sys, time
+import argparse, concurrent.futures as cf, csv, datetime, io, json, math, os, statistics, subprocess, sys, time
 
 from app import ledger, model, pipeline
 from app.out import writer
@@ -32,8 +32,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _unique(value, seen):
-    seen[value] = seen.get(value, 0) + 1
-    return value if seen[value] == 1 else f"{value}-{seen[value]}"
+    # Generated suffixes occupy names too: a, a, a-2 must not share a result or run directory.
+    n = seen.get(value, 0) + 1
+    candidate = value if n == 1 else f"{value}-{n}"
+    while candidate in seen:
+        n += 1
+        candidate = f"{value}-{n}"
+    seen[value] = n
+    seen.setdefault(candidate, 1)
+    return candidate
 
 
 def read_cases(path):
@@ -46,9 +53,20 @@ def read_cases(path):
     if lines and lines[0].startswith("{"):
         for ln in lines:
             d = json.loads(ln)
-            raw.append({k: str(d.get(k) or "").strip() for k in ("url", "id", "product", "vendor")})
+            if not isinstance(d, dict) or not isinstance(d.get("url"), str) or not d["url"].strip():
+                raise ValueError(f"{path}: expected an object with a nonempty URL (case {len(raw) + 1})")
+            raw.append({k: str(d[k]).strip() if d.get(k) is not None else ""
+                        for k in ("url", "id", "product", "vendor")})
     elif lines and "url" in [c.strip().lower() for c in next(csv.reader([lines[0]]))]:
-        for r in csv.DictReader(io.StringIO(text)):
+        # Skip only the preamble. Quoted cells may span lines beginning with '#'.
+        source = io.StringIO(text)
+        while True:
+            pos = source.tell()
+            line = source.readline()
+            if not line or (line.strip() and not line.lstrip().startswith("#")):
+                source.seek(pos)
+                break
+        for r in csv.DictReader(source, strict=True):
             r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items() if isinstance(v, str) or v is None}
             raw.append({k: r.get(k, "") for k in ("url", "id", "product", "vendor")})
     else:
@@ -56,7 +74,7 @@ def read_cases(path):
     cases, slugs, ids = [], {}, {}
     for c in raw:
         if not c["url"]:
-            continue
+            raise ValueError(f"{path}: missing URL (case {len(cases) + 1})")
         s = _unique(ledger.slug(c["url"]), slugs)
         cases.append({"url": c["url"], "id": _unique(c["id"] or s, ids), "slug": s, "product": c["product"],
                       "vendor": c["vendor"]})
@@ -102,15 +120,52 @@ def llm_extras():
     return {k: v for k, v in sorted(os.environ.items()) if k.startswith("LLM_") and k.endswith("_EXTRA")}
 
 
-def _load_lines(path):
+def check_paths(cases_path, out, submit):
+    """Refuse collisions before truncating a source file, including CSV companions."""
+    csv_path = os.path.splitext(out)[0] + ".csv"
+    paths = [out, csv_path, writer.full_path(csv_path)]
+    if submit:
+        paths.append(os.path.join(submit, writer.SUBMIT_CSV))
+    if cases_path:
+        paths.append(cases_path)
+    for i, path in enumerate(paths):
+        for other in paths[:i]:
+            if (os.path.realpath(path) == os.path.realpath(other)
+                    or os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)):
+                raise ValueError(f"input and output paths must be distinct: {path} and {other}")
+
+
+def positive_int(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("concurrency must be positive")
+    return n
+
+
+def positive_seconds(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("wall cap must be finite and positive")
+    return seconds
+
+
+def _load_lines(path, *, strict=False):
     out = []
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
-            for ln in f:
-                try:
-                    out.append(json.loads(ln))
-                except ValueError:
+            for n, ln in enumerate(f, 1):
+                if not ln.strip():
                     continue
+                try:
+                    verdict = json.loads(ln)
+                    if not isinstance(verdict, dict) or not (verdict.get("id") or verdict.get("url")):
+                        raise ValueError
+                except ValueError:
+                    if strict:
+                        raise ValueError(f"{path}:{n}: invalid verdict; refusing to rewrite") from None
+                    print(f"warning: skipping invalid verdict at {path}:{n}", file=sys.stderr)
+                    continue
+                out.append(verdict)
     return out
 
 
@@ -183,11 +238,13 @@ def run_cases(cases, out, concurrency=8, wall_cap=1200, run_id=None, runs_dir="r
     if research_fn is None and os.environ.get("RECEIPTS_FAKE") == "1":
         research_fn = fake_research_fn
     all_cases = all_cases or cases
+    if run_id in (".", "..") or os.path.basename(run_id) != run_id:
+        raise ValueError("RUN_ID must be a single directory name")
     run_root = os.path.join(runs_dir, run_id)
     os.makedirs(run_root, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     selected = {c["id"] for c in cases}
-    kept = [v for v in _load_lines(out) if _key(v) not in selected] if replace_only else []
+    kept = [v for v in _load_lines(out, strict=True) if _key(v) not in selected] if replace_only else []
     with open(out, "w", encoding="utf-8") as f:
         f.writelines(writer.jsonl_line(v) + "\n" for v in kept)
     started, t0 = datetime.datetime.now().isoformat(timespec="seconds"), time.time()
@@ -295,11 +352,19 @@ def main(argv=None):
     dest.add_argument("--out")
     dest.add_argument("--from-jsonl", help="rebuild exports from saved verdicts; do not run any product")
     ap.add_argument("--only", default="")
-    ap.add_argument("--concurrency", type=int, default=int(os.environ.get("CONC") or 8))
-    ap.add_argument("--wall-cap", type=float, default=float(os.environ.get("WALL_CAP") or 1200))
+    ap.add_argument("--concurrency", type=positive_int, default=os.environ.get("CONC") or 8)
+    ap.add_argument("--wall-cap", type=positive_seconds, default=os.environ.get("WALL_CAP") or 1200)
     ap.add_argument("--runs-dir", default=os.environ.get("RUNS_DIR") or "runs")
     ap.add_argument("--submit", default="", help="write DIR/stackgini-verdicts.csv and DIR/traces/<id>.md")
     a = ap.parse_args(argv)
+    try:
+        return execute(a, ap)
+    except (OSError, ValueError, csv.Error) as exc:
+        ap.error(str(exc))
+
+
+def execute(a, ap):
+    check_paths(a.cases, a.out or a.from_jsonl, a.submit)
     all_cases = read_cases(a.cases)
     cases = select(all_cases, a.only)
     if not cases:

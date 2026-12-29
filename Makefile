@@ -28,9 +28,9 @@ test:
 	$(PY) -m unittest discover -s tests
 
 smoke:
-	@if [ ! -f $(SMOKE) ]; then echo "SKIP smoke: no $(SMOKE) yet"; exit 0; fi; mkdir -p .cache; \
-	RECEIPTS_FAKE=1 JUDGE_VIEWS=1 DISCONFIRM=0 RUN_ID=smoke $(RUN) --cases $(SMOKE) --out .cache/smoke.jsonl && \
-	python3 tools/eval.py tests/smoke_labels.csv .cache/smoke.jsonl --label overall --strict --min-accuracy 1
+	@if [ ! -s "$(SMOKE)" ]; then echo "Missing smoke cases: $(SMOKE)" >&2; exit 1; fi; mkdir -p .cache; \
+	RECEIPTS_FAKE=1 JUDGE_VIEWS=1 DISCONFIRM=0 RUN_ID=smoke $(RUN) --cases "$(SMOKE)" --out .cache/smoke.jsonl && \
+	$(PY) tools/eval.py tests/smoke_labels.csv .cache/smoke.jsonl --label overall --strict --min-accuracy 1
 
 cases:
 	python3 tools/eval.py $(LABELS) --split dev --cases-out $(DEV) $(EVALOPT)
@@ -62,8 +62,7 @@ batch:
 # One live product end to end (D1): make one URL=https://...
 one:
 	@mkdir -p runs
-	echo '{"url": "$(URL)"}' > runs/one_case.jsonl
-	$(KC) $(RUN) --cases runs/one_case.jsonl --out runs/one.jsonl --concurrency 1
+	$(KC) $(PY) -m app.cli run --out runs/one.jsonl -- "$$URL"
 
 usage:
 	@$(KC) $(PY) -c 'from app.research import tools; import json; print(json.dumps(tools.usage()))'

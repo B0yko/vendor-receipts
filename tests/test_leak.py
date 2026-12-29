@@ -11,11 +11,11 @@ from evalkit import labels, leak  # noqa: E402
 ALLOW = os.path.join(ROOT, "tests", "leak_allow.txt")
 
 
-@unittest.skipUnless(labels.exists(), "no labelled CSV (LABELS)")
 class LeakTest(unittest.TestCase):
     def test_allow_list_has_reasons(self):
         self.assertEqual(leak.load_allow(ALLOW)[1], [])
 
+    @unittest.skipUnless(labels.exists(), "no labelled CSV (LABELS)")
     def test_no_label_terms_in_agent_files(self):
         rows = labels.load()
         self.assertGreater(len(rows), 0)

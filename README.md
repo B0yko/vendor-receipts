@@ -1,7 +1,8 @@
 # Vendor Receipts
 
-A vendor's website shows what the vendor wants a buyer to see. Vendor Receipts goes looking for the rest, and it
-backs every flag with a quote you can open and check.
+Vendor Receipts checks a vendor's claims against public sources. Each flag comes with a quote and a link.
+[Replay a recorded run](https://github.com/B0yko/vendor-receipts-demo) or compare the
+[submitted verdicts](stackgini-verdicts.csv) with their [research traces](traces/).
 
 ## What it does
 Give it a vendor URL. It returns a Green, Yellow or Red call in Stackgini's format: green, yellow and red flags plus
@@ -61,7 +62,7 @@ GitHub API. Model: Claude Opus 5.5, high reasoning effort for research and extra
 
 ## Results
 The agent never sees Stackgini's labelled examples. No example, flag text or product name is in any prompt or config,
-and `make check` fails if one appears. The 40 labelled products were split by a fixed hash into 28 dev and 12 holdout
+and the leak test checks for those terms when the private CSV is present. The 40 labelled products were split by a fixed hash into 28 dev and 12 holdout
 products before the first run. The holdout ran first from the frozen commit (tag `freeze-2`).
 
 | Set | Vendor Receipts | Everything Yellow | Plain agent (same search results, one call, no checks) |
@@ -87,12 +88,39 @@ score measures memory; receipts reduce that effect but do not remove it. Twelve 
 search credits. Paywalled and JavaScript-only pages show up as failed sources, never as negatives.
 
 ## Run
-Python 3.12 or newer, standard library only. `TAVILY_API_KEY` comes from the environment; the model is called
-through the `pi` command line (`app/model.py`).
-- `make check`: unit tests, the leak test and an offline end-to-end run (under 30 s).
-- `make one URL=https://...`: one product; the verdict and trace land under `runs/`.
-- `make batch CASES=products.csv OUT=runs/verdicts.jsonl SUBMIT=.`: a batch from a CSV with `id,url,product,vendor`,
-  JSONL or one URL per line, written to `stackgini-verdicts.csv` and `traces/`.
+Python 3.12+ on Linux or macOS, standard library only. From the repository root:
+
+```sh
+make check
+REPLAY=1 make smoke
+```
+
+These checks need Git and Make, but no API keys. The two public examples use fixtures for research and model
+responses. They test the pipeline, not the quality of a live search. The private labelled CSV is not distributed;
+the label scan skips without it. See [Contributing](CONTRIBUTING.md) for the test environment.
+
+### Live research
+Configure `TAVILY_API_KEY` in the environment and an authenticated `pi` CLI with the model in
+[app/model.py](app/model.py). Live calls can cost money. If `LLM_OR_KEY` is set, the runner can fall back to
+OpenRouter after rate limits. Use public inputs only. See [Security](SECURITY.md).
+
+```sh
+make one URL=https://example.com
+make batch CASES=products.csv OUT=runs/verdicts.jsonl SUBMIT=runs/submission
+```
+
+The batch accepts CSV with a required `url` column and optional `id,product,vendor`, JSONL objects or one URL
+per line. Each product gets a trace under `runs/`. The batch replaces the output file unless `ONLY=id,id`
+selects a subset. Check the JSONL `error` field before using a verdict: an unfinished check can also be Yellow.
+
+To rebuild the CSV and traces from your own saved results without calling a model:
+
+```sh
+python3 -m app.run --cases products.csv --from-jsonl runs/verdicts.jsonl --submit runs/submission
+```
+
+Recovery warns about malformed lines and marks missing verdicts. Keep the original trace files and run from
+the same directory as the batch.
 
 ## Proof of the blind run
 The blind batch ran from tag `blind-run` (4118c9b) with `tools/blind.sh run`. Nothing in `stackgini-verdicts.csv` was
@@ -102,3 +130,6 @@ edited by hand.
 Built at AI Agents Berlin, "From Research to Commerce", on 27.11.2026. The product code was written between 16:55 and
 19:45 CET (see the commit history). The generic utilities `cache.py`, `llm.py`, `tools/eval.py` and
 `tools/prepush.py` and the file templates were prepared before the event and contain no product logic.
+
+## License
+The repository has no open source grant. See [LICENSE](LICENSE).

@@ -2,7 +2,7 @@
 
 Offline: temp git repos, a local bare remote and a fake `gh` on PATH. Every product, vendor and domain here is
 invented (.test is a reserved TLD); token and attribution strings are assembled at runtime so this file holds none.
-The scripts run in-process (their main(), output captured) for speed; the push test goes through the real hook.
+The scripts run in-process (their main(), output captured) for speed; Git runs the configured hook with a synthetic ref update. No refs are sent.
 """
 import contextlib, csv, io, os, shutil, stat, subprocess, sys, tempfile, unittest
 from unittest import mock
@@ -381,10 +381,18 @@ class TestPushAndFlip(GuardRepo):
         with open(self.log) as f:
             return f.read().splitlines()
 
+    def hook(self, **extra):
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
+        refs = os.path.join(self.d, "refs.txt")
+        with open(refs, "w") as f:
+            f.write(f"refs/heads/main {sha} refs/heads/main {'0' * len(sha)}\n")
+        return subprocess.run(G + ["hook", "run", "--to-stdin=" + refs, "pre-push", "--", "origin", self.bare],
+                              cwd=self.repo, capture_output=True, text=True, env=dict(self.env, **extra))
+
     def test_hook_blocks_push(self):
         self.put("app.py", "TARGET = 'https://quorbex.test'\n")
         self.commit("add app")
-        p = self.git("push", "-q", "origin", "main")  # through hooks/pre-push, a real subprocess
+        p = self.hook()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("push blocked", p.stderr)
         self.assertIn("(labelled domain)", p.stderr)
@@ -434,11 +442,10 @@ class TestPushAndFlip(GuardRepo):
     def test_hook_env_switch(self):
         self.put("traces/b1.md", "Velmora Analytics\n")
         self.commit("trace")
-        p = self.git("push", "-q", "origin", "main")
+        p = self.hook()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("(labelled-source)", p.stderr)
-        p = subprocess.run(G + ["push", "-q", "origin", "main"], cwd=self.repo, capture_output=True, text=True,
-                           env=dict(self.env, PREPUSH_ALLOW_LABELLED_SOURCES="1"))
+        p = self.hook(PREPUSH_ALLOW_LABELLED_SOURCES="1")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("1 labelled-source allowed", p.stderr)
 

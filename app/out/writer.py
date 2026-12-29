@@ -116,9 +116,9 @@ def write_submission(rows, out_dir):
                       "vendor": _one_line(case.get("vendor")) or r["vendor"]})
             w.writerow({k: r[k] for k in SUBMIT_COLUMNS})
             name = safe_id(case["id"])
-            while name in names:
+            while name.casefold() in names:
                 name += "_"
-            names.add(name)
+            names.add(name.casefold())
             line = n + 2  # header is line 1; every field is one line, so row n sits on line n + 2
             head = (f"> Submission row: [{SUBMIT_CSV} line {line}](../{SUBMIT_CSV}#L{line}) · id {case['id']} · "
                     f"{r['url']} · {r['product'] or '?'} ({r['vendor'] or '?'}) · overall **{r['overall']}**\n\n")
